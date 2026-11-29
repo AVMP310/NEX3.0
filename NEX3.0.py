@@ -3,8 +3,17 @@ import torch.nn as nn
 import json
 import math
 import os
+import random
+import re
 
-print("=== NEX 3.0 v3 ===")
+print("=== NEX 3.0 v3 - FINAL ===")
+
+# --- FUNÇÃO PARA LIMPAR CARACTERE QUEBRADO ---
+# Isso corrige o erro '\udcc3' que travava na hora de salvar
+def limpar(texto):
+    if not isinstance(texto, str):
+        texto = str(texto)
+    return texto.encode('utf-8', errors='ignore').decode('utf-8', errors='ignore')
 
 # --- 1. CARREGAR ---
 texto_final = ""
@@ -12,16 +21,18 @@ conversas_antigas = []
 caminho_json = "treino2.json"
 
 if os.path.exists("treino.txt"):
-    with open("treino.txt", "r", encoding="utf-8") as f:
-        texto_final += f.read() + "\n"
+    with open("treino.txt", "r", encoding="utf-8", errors="ignore") as f:
+        texto_final += limpar(f.read()) + "\n"
     print("treino.txt carregado!")
 
 if os.path.exists("treino2.json"):
-    with open("treino2.json", "r", encoding="utf-8") as f:
+    with open("treino2.json", "r", encoding="utf-8", errors="ignore") as f:
         try:
             conversas_antigas = json.load(f)
         except:
             conversas_antigas = []
+    # Limpa as conversas antigas que já estavam quebradas
+    conversas_antigas = [{"pergunta": limpar(c.get("pergunta", "")), "resposta": limpar(c.get("resposta", ""))} for c in conversas_antigas]
     print(f"treino2.json carregado! {len(conversas_antigas)} conversas")
     for c in conversas_antigas:
         p = c.get("pergunta", "")
@@ -29,18 +40,56 @@ if os.path.exists("treino2.json"):
         texto_final += f"\nPERGUNTA: {p}\nRESPOSTA: {r}\n"
 
 if len(texto_final) == 0:
-    texto_final = "PERGUNTA: oi\nRESPOSTA: Olá! Eu sou o NEX 3.0\n"
+    texto_final = "PERGUNTA: oi\nRESPOSTA: Olá! Eu sou o NEX 3.0.\n"
+
+# --- 1.5 FUNÇÕES NOVAS: DADO E CONTAS ---
+def jogar_dado(pergunta):
+    # Pega quantos dados: "jogar 2 dados" ou "jogar dado"
+    numeros = re.findall(r'\d+', pergunta)
+    qtd = int(numeros[0]) if numeros else 1
+    if qtd > 10:
+        qtd = 10
+    if qtd <= 0:
+        qtd = 1
+    resultados = [random.randint(1, 6) for _ in range(qtd)]
+    if qtd == 1:
+        return f"Joguei o dado e caiu {resultados[0]}!"
+    else:
+        return f"Joguei {qtd} dados e caiu: {resultados} - Soma: {sum(resultados)}!"
+
+def fazer_conta(pergunta):
+    # Pega só a parte matemática: 2+2, 10*5, 100/4, etc.
+    # Aceita: "quanto é 2+2", "calcule 5*5", "2+2", "conta 10-3"
+    texto = pergunta.lower()
+    texto = texto.replace("quanto é", "").replace("quanto e", "").replace("calcule", "").replace("calcula", "").replace("conta", "").replace("=", "").replace("?", "").strip()
+    # Troca x por * e , por .
+    texto = texto.replace("x", "*").replace("X", "*").replace(",", ".")
+    # Pega só números e sinais
+    expressao = "".join(re.findall(r'[0-9\.\+\-\*/\(\) ]', texto)).strip()
+    if not expressao or not re.search(r'\d', expressao):
+        return None
+    # Segurança: só deixa se tiver número e sinal
+    if re.search(r'[a-zA-Z_]', expressao):
+        return None
+    try:
+        resultado = eval(expressao, {"__builtins__": {}}, {})
+        # Arruma número quebrado: 4.0 vira 4
+        if isinstance(resultado, float) and resultado.is_integer():
+            resultado = int(resultado)
+        return f"{expressao} = {resultado}."
+    except:
+        return None
 
 # --- 2. MEMÓRIA ---
 def procurar_memoria(pergunta):
-    pergunta = pergunta.lower().strip()
+    pergunta_limpa = pergunta.lower().strip()
     melhor = None
     melhor_score = 0
     for c in conversas_antigas:
         p = c.get("pergunta", "").lower().strip()
-        if p == pergunta:
+        if p == pergunta_limpa:
             return c.get("resposta", "")
-        palavras = set(pergunta.split()) & set(p.split())
+        palavras = set(pergunta_limpa.split()) & set(p.split())
         if len(palavras) > melhor_score:
             melhor_score = len(palavras)
             melhor = c.get("resposta", "")
@@ -131,23 +180,42 @@ def gerar(pergunta):
 # --- 5. CHAT ---
 novas = []
 print("\nNEX 3.0 pronto! Digite 'sair' para salvar.")
+print("Comandos novos: 'jogar dado', 'jogar 2 dados', 'quanto é 2+2'")
 while True:
-    pergunta = input("\nVocê: ")
+    pergunta = limpar(input("\nVocê: "))
     if pergunta.lower().strip() == "sair":
         break
-    
-    resposta_mem = procurar_memoria(pergunta)
-    if resposta_mem:
-        resposta = resposta_mem
+
+    pergunta_low = pergunta.lower()
+
+    # 1º - DADO tem prioridade
+    if "dado" in pergunta_low or "rolar" in pergunta_low:
+        resposta = jogar_dado(pergunta_low)
+    # 2º - CONTA tem prioridade
+    elif "quanto" in pergunta_low or "calcule" in pergunta_low or "calcula" in pergunta_low or "conta" in pergunta_low or re.search(r'\d\s*[\+\-\*/x]\s*\d', pergunta_low):
+        conta = fazer_conta(pergunta)
+        if conta:
+            resposta = conta
+        else:
+            resposta_mem = procurar_memoria(pergunta)
+            resposta = resposta_mem if resposta_mem else gerar(pergunta)
+    # 3º - MEMÓRIA / IA normal
     else:
-        resposta = gerar(pergunta)
-    
+        resposta_mem = procurar_memoria(pergunta)
+        if resposta_mem:
+            resposta = resposta_mem
+        else:
+            resposta = gerar(pergunta)
+
+    resposta = limpar(resposta)
     print(f"NEX 3.0: {resposta}")
-    novas.append({"pergunta": pergunta, "resposta": resposta})
+    novas.append({"pergunta": limpar(pergunta), "resposta": limpar(resposta)})
 
 if novas:
     todas = conversas_antigas + novas
-    with open(caminho_json, "w", encoding="utf-8") as f:
-        json.dump(todas, f, ensure_ascii=False, indent=2)
-    print(f"\nSalvo! Total agora: {len(todas)}")
+    # Salva com limpeza pra nunca mais dar o erro Unicode
+    todas_limpo = [{"pergunta": limpar(c.get("pergunta", "")), "resposta": limpar(c.get("resposta", ""))} for c in todas]
+    with open(caminho_json, "w", encoding="utf-8", errors="ignore") as f:
+        json.dump(todas_limpo, f, ensure_ascii=False, indent=2)
+    print(f"\nSalvo! Total agora: {len(todas_limpo)}")
 print("NEX 3.0 encerrado!")
